@@ -24,6 +24,7 @@ const (
 	defaultRecordFPS = 10
 	minRecordFPS     = 1
 	maxRecordFPS     = 30
+	typeKeyHold      = 10 * time.Millisecond
 	maxPPMDimension  = 16384
 	maxPPMPixels     = 64 * 1024 * 1024
 )
@@ -197,7 +198,27 @@ func (m *Manager) TypeTextVM(name string, text string) error {
 	if err != nil {
 		return err
 	}
-	return sendQMPKeyChords(paths.QMPSock, chords)
+	return typeQMPKeyChords(paths.QMPSock, chords)
+}
+
+// typeQMPKeyChords sends chords no faster than QEMU types them. Its key queue is limited, and
+// a full queue drops releases too, which leaves a key held down in the guest.
+func typeQMPKeyChords(qmpSock string, chords [][]string) error {
+	const timeout = 5 * time.Second
+	qmp, err := qemu.DialQMP(qmpSock, timeout)
+	if err != nil {
+		return fmt.Errorf("connect qmp for send-key: %w", err)
+	}
+	defer qmp.Close()
+
+	for _, chord := range chords {
+		_ = qmp.SetDeadline(time.Now().Add(timeout))
+		if err := qmp.SendKeyHold(chord, typeKeyHold); err != nil {
+			return fmt.Errorf("qmp send-key %v: %w", chord, err)
+		}
+		time.Sleep(time.Duration(2*len(chord)) * typeKeyHold)
+	}
+	return nil
 }
 
 func sendQMPKeyChords(qmpSock string, chords [][]string) error {

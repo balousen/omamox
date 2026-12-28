@@ -677,8 +677,13 @@ func TestScreenshotSendKeysAndTypeText(t *testing.T) {
 	if err := m.TypeTextVM(vm.Name, "héllo"); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("expected ErrInvalid for non-ASCII text, got %v", err)
 	}
+	started := time.Now()
 	if err := m.TypeTextVM(vm.Name, "Hi!\t1\n"); err != nil {
 		t.Fatalf("TypeTextVM: %v", err)
+	}
+	// 8 keys, each pressed and released: sent faster, long text overflows QEMU's key queue
+	if took := time.Since(started); took < 16*typeKeyHold {
+		t.Fatalf("TypeTextVM sent keys faster than QEMU types them: %v", took)
 	}
 	env.mu.Lock()
 	typedKeys := append([][]string(nil), env.qmpSentKeys...)
