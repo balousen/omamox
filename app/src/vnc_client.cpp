@@ -11,6 +11,10 @@ namespace omamox {
 
 namespace {
 
+constexpr uint32_t kShiftLeft = 0xffe1;
+// QEMU passes on one key event every 10 ms and drops what doesn't fit its queue, about 340 events
+constexpr int kKeyEventMs = 11;
+
 uint16_t readBe16(const uchar* p) {
     return static_cast<uint16_t>((uint16_t(p[0]) << 8) | uint16_t(p[1]));
 }
@@ -41,6 +45,9 @@ VncClient::VncClient(QObject* parent) : QObject(parent) {
             failAndStop(QStringLiteral("QEMU VNC connection timed out"));
         }
     });
+    m_typeTimer.setSingleShot(true);
+    m_typeTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_typeTimer, &QTimer::timeout, this, &VncClient::typeNext);
 }
 
 VncClient::~VncClient() {
@@ -126,6 +133,8 @@ void VncClient::startWebSocket(const QString& wsUrl, const QString& bearerToken)
 
 void VncClient::stop() {
     m_connectTimer.stop();
+    m_typeTimer.stop();
+    m_toType.clear();
     m_state = State::Idle;
     m_wsBuf.clear();
     m_rfbBuf.clear();
@@ -524,6 +533,12 @@ uint32_t VncClient::unicodeToX11Keysym(char32_t cp) {
     return 0;
 }
 
+bool VncClient::needsShift(char32_t cp) {
+    // QEMU looks a keysym up on a US layout and presses that one key: '!' alone types 1
+    return (cp >= 'A' && cp <= 'Z') ||
+           (cp < 0x80 && cp != 0 && std::strchr("~!@#$%^&*()_+{}|:\"<>?", static_cast<int>(cp)));
+}
+
 void VncClient::sendTextAsKeys(const QString& text) {
     if (m_state != State::Running || text.isEmpty()) return;
     const QList<uint> ucs4 = text.toUcs4();
@@ -534,11 +549,21 @@ void VncClient::sendTextAsKeys(const QString& text) {
             continue;
         }
         prevWasCr = (cp == '\r');
-        const uint32_t sym = unicodeToX11Keysym(cp);
-        if (sym == 0) continue;
-        sendKeyEvent(sym, true);
-        sendKeyEvent(sym, false);
+        if (unicodeToX11Keysym(cp) != 0) m_toType.append(cp);
     }
+    if (!m_typeTimer.isActive()) typeNext();
+}
+
+void VncClient::typeNext() {
+    if (m_toType.isEmpty()) return;
+    const uint cp = m_toType.takeFirst();
+    const uint32_t sym = unicodeToX11Keysym(cp);
+    const bool shift = needsShift(cp);
+    if (shift) sendKeyEvent(kShiftLeft, true);
+    sendKeyEvent(sym, true);
+    sendKeyEvent(sym, false);
+    if (shift) sendKeyEvent(kShiftLeft, false);
+    m_typeTimer.start((shift ? 4 : 2) * kKeyEventMs);
 }
 
 void VncClient::copyRawBgrxToRgb32(const uchar* src, uchar* dst, int pixelCount) {
