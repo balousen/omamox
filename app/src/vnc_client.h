@@ -12,6 +12,8 @@
 
 #include <cstdint>
 
+#include <utility>
+
 namespace omamox {
 
 class VncClient : public QObject {
@@ -66,7 +68,8 @@ private:
     void sendSetPixelFormatAndEncodings();
     void sendFramebufferUpdateRequest(bool incremental);
     void failAndStop(const QString& reason);
-    void typeNext();
+    void writeKeyEvent(uint32_t keysym, bool pressed);
+    void sendNextKey();
 
     State m_state = State::Idle;
     bool m_useWs = false;
@@ -77,8 +80,8 @@ private:
     QLocalSocket* m_local = nullptr;
     QTcpSocket* m_tcp = nullptr;
     QTimer m_connectTimer;
-    QTimer m_typeTimer;
-    QList<uint> m_toType;
+    QTimer m_keyTimer;
+    QList<std::pair<uint32_t, bool>> m_pendingKeys;
 
     QByteArray m_wsBuf;
     QByteArray m_rfbBuf;

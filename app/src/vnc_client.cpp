@@ -45,9 +45,9 @@ VncClient::VncClient(QObject* parent) : QObject(parent) {
             failAndStop(QStringLiteral("QEMU VNC connection timed out"));
         }
     });
-    m_typeTimer.setSingleShot(true);
-    m_typeTimer.setTimerType(Qt::PreciseTimer);
-    connect(&m_typeTimer, &QTimer::timeout, this, &VncClient::typeNext);
+    m_keyTimer.setSingleShot(true);
+    m_keyTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_keyTimer, &QTimer::timeout, this, &VncClient::sendNextKey);
 }
 
 VncClient::~VncClient() {
@@ -133,8 +133,8 @@ void VncClient::startWebSocket(const QString& wsUrl, const QString& bearerToken)
 
 void VncClient::stop() {
     m_connectTimer.stop();
-    m_typeTimer.stop();
-    m_toType.clear();
+    m_keyTimer.stop();
+    m_pendingKeys.clear();
     m_state = State::Idle;
     m_wsBuf.clear();
     m_rfbBuf.clear();
@@ -505,6 +505,15 @@ void VncClient::sendPointerEvent(int x, int y, uint8_t buttonMask) {
 
 void VncClient::sendKeyEvent(uint32_t keysym, bool pressed) {
     if (m_state != State::Running || keysym == 0) return;
+    // Keys pressed during a paste come after it, and letting go of Shift doesn't disturb it
+    if (m_keyTimer.isActive()) {
+        m_pendingKeys.append({keysym, pressed});
+        return;
+    }
+    writeKeyEvent(keysym, pressed);
+}
+
+void VncClient::writeKeyEvent(uint32_t keysym, bool pressed) {
     QByteArray msg(8, '\0');
     auto* p = reinterpret_cast<uchar*>(msg.data());
     p[0] = 4;
@@ -549,21 +558,22 @@ void VncClient::sendTextAsKeys(const QString& text) {
             continue;
         }
         prevWasCr = (cp == '\r');
-        if (unicodeToX11Keysym(cp) != 0) m_toType.append(cp);
+        const uint32_t sym = unicodeToX11Keysym(cp);
+        if (sym == 0) continue;
+        const bool shift = needsShift(cp);
+        if (shift) m_pendingKeys.append({kShiftLeft, true});
+        m_pendingKeys.append({sym, true});
+        m_pendingKeys.append({sym, false});
+        if (shift) m_pendingKeys.append({kShiftLeft, false});
     }
-    if (!m_typeTimer.isActive()) typeNext();
+    if (!m_keyTimer.isActive()) sendNextKey();
 }
 
-void VncClient::typeNext() {
-    if (m_toType.isEmpty()) return;
-    const uint cp = m_toType.takeFirst();
-    const uint32_t sym = unicodeToX11Keysym(cp);
-    const bool shift = needsShift(cp);
-    if (shift) sendKeyEvent(kShiftLeft, true);
-    sendKeyEvent(sym, true);
-    sendKeyEvent(sym, false);
-    if (shift) sendKeyEvent(kShiftLeft, false);
-    m_typeTimer.start((shift ? 4 : 2) * kKeyEventMs);
+void VncClient::sendNextKey() {
+    if (m_pendingKeys.isEmpty()) return;
+    const auto [sym, pressed] = m_pendingKeys.takeFirst();
+    writeKeyEvent(sym, pressed);
+    m_keyTimer.start(kKeyEventMs);
 }
 
 void VncClient::copyRawBgrxToRgb32(const uchar* src, uchar* dst, int pixelCount) {
