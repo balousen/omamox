@@ -483,19 +483,37 @@ func (m *Manager) StartRecording(name, outPath string, fps int) (model.Recording
 
 		var recErr error
 		frames := 0
+		var last []byte
+		write := func(frame []byte) bool {
+			if _, werr := stdin.Write(frame); werr != nil {
+				recErr = fmt.Errorf("write frame to ffmpeg: %w", werr)
+				return false
+			}
+			frames++
+			return true
+		}
+		// Repeat the last picture for the frames missed while QEMU was busy, so the video keeps real time.
+		fill := func() bool {
+			for due := int(time.Since(now) * time.Duration(fps) / time.Second); last != nil && frames < due; {
+				if !write(last) {
+					return false
+				}
+			}
+			return true
+		}
 		// QEMU serves one QMP client at a time, so let go of it between frames: screenshots,
 		// typing, clicks, snapshots and pausing have to work while the VM is recorded.
 		captureFrame := func() bool {
 			qmp, qerr := qemu.DialQMP(paths.QMPSock, 2*time.Second)
 			if qerr != nil {
 				recErr = fmt.Errorf("qmp dial: %w", qerr)
-				return errors.Is(qerr, os.ErrDeadlineExceeded) // busy with someone else: skip a frame
+				return errors.Is(qerr, os.ErrDeadlineExceeded) && fill() // busy with someone else
 			}
 			derr := qmp.Screendump(tmpPPM)
 			_ = qmp.Close()
 			if derr != nil {
 				recErr = fmt.Errorf("qmp screendump: %w", derr)
-				return errors.Is(derr, os.ErrDeadlineExceeded)
+				return errors.Is(derr, os.ErrDeadlineExceeded) && fill()
 			}
 			frame, rerr := os.ReadFile(tmpPPM)
 			if rerr != nil {
@@ -505,15 +523,10 @@ func (m *Manager) StartRecording(name, outPath string, fps int) (model.Recording
 			if len(frame) == 0 {
 				return true
 			}
-			// Fill the frames missed while QEMU was busy, so the video keeps real time.
-			due := int(time.Since(now)*time.Duration(fps)/time.Second) + 1
-			for range min(max(1, due-frames), fps) {
-				if _, werr := stdin.Write(frame); werr != nil {
-					recErr = fmt.Errorf("write frame to ffmpeg: %w", werr)
-					return false
-				}
-				frames++
+			if !fill() || !write(frame) {
+				return false
 			}
+			last = frame
 			rec.mu.Lock()
 			rec.status.Frames = frames
 			rec.mu.Unlock()
