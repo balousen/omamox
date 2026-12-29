@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ const (
 	minRecordFPS     = 1
 	maxRecordFPS     = 30
 	typeKeyHold      = 10 * time.Millisecond
+	typeKeyBatch     = 50
 	maxPPMDimension  = 16384
 	maxPPMPixels     = 64 * 1024 * 1024
 )
@@ -181,7 +183,7 @@ func (m *Manager) SendKeysVM(name string, keys []string) error {
 	if err != nil {
 		return err
 	}
-	return sendQMPKeyChords(paths.QMPSock, chords)
+	return sendQMPKeyChords(paths.QMPSock, chords, 0)
 }
 
 // TypeTextVM translates printable ASCII text (plus newline and tab) into QKeyCode chords
@@ -202,26 +204,23 @@ func (m *Manager) TypeTextVM(name string, text string) error {
 }
 
 // typeQMPKeyChords sends chords no faster than QEMU types them. Its key queue is limited, and
-// a full queue drops releases too, which leaves a key held down in the guest.
+// a full queue drops releases too, which leaves a key held down in the guest. QEMU also serves
+// one QMP client at a time, so the connection is closed while a batch is typed.
 func typeQMPKeyChords(qmpSock string, chords [][]string) error {
-	const timeout = 5 * time.Second
-	qmp, err := qemu.DialQMP(qmpSock, timeout)
-	if err != nil {
-		return fmt.Errorf("connect qmp for send-key: %w", err)
-	}
-	defer qmp.Close()
-
-	for _, chord := range chords {
-		_ = qmp.SetDeadline(time.Now().Add(timeout))
-		if err := qmp.SendKeyHold(chord, typeKeyHold); err != nil {
-			return fmt.Errorf("qmp send-key %v: %w", chord, err)
+	for batch := range slices.Chunk(chords, typeKeyBatch) {
+		if err := sendQMPKeyChords(qmpSock, batch, typeKeyHold); err != nil {
+			return err
 		}
-		time.Sleep(time.Duration(2*len(chord)) * typeKeyHold)
+		keys := 0
+		for _, chord := range batch {
+			keys += len(chord)
+		}
+		time.Sleep(time.Duration(2*keys) * typeKeyHold)
 	}
 	return nil
 }
 
-func sendQMPKeyChords(qmpSock string, chords [][]string) error {
+func sendQMPKeyChords(qmpSock string, chords [][]string, hold time.Duration) error {
 	timeout := 5 * time.Second
 	if extra := time.Duration(len(chords)) * 50 * time.Millisecond; extra > timeout {
 		timeout = extra
@@ -233,7 +232,7 @@ func sendQMPKeyChords(qmpSock string, chords [][]string) error {
 	defer qmp.Close()
 
 	for _, chord := range chords {
-		if err := qmp.SendKey(chord); err != nil {
+		if err := qmp.SendKeyHold(chord, hold); err != nil {
 			return fmt.Errorf("qmp send-key %v: %w", chord, err)
 		}
 	}
