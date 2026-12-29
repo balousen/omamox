@@ -490,6 +490,9 @@ func (m *Manager) StartRecording(name, outPath string, fps int) (model.Recording
 				return false
 			}
 			frames++
+			rec.mu.Lock()
+			rec.status.Frames = frames
+			rec.mu.Unlock()
 			return true
 		}
 		// Repeat the last picture for the frames missed while QEMU was busy, so the video keeps real time.
@@ -527,9 +530,6 @@ func (m *Manager) StartRecording(name, outPath string, fps int) (model.Recording
 				return false
 			}
 			last = frame
-			rec.mu.Lock()
-			rec.status.Frames = frames
-			rec.mu.Unlock()
 			return true
 		}
 
