@@ -699,6 +699,27 @@ func TestScreenshotSendKeysAndTypeText(t *testing.T) {
 	if !reflect.DeepEqual(typedKeys, wantTyped) {
 		t.Fatalf("TypeTextVM sent %v, want %v", typedKeys, wantTyped)
 	}
+
+	// 4. Keys sent while a long text is typed come after it
+	env.mu.Lock()
+	env.qmpSentKeys = nil
+	env.mu.Unlock()
+	long := strings.Repeat("a", 2*typeKeyBatch)
+	typed := make(chan error, 1)
+	go func() { typed <- m.TypeTextVM(vm.Name, long) }()
+	time.Sleep(typeKeyBatch * typeKeyHold)
+	if err := m.SendKeysVM(vm.Name, []string{"ret"}); err != nil {
+		t.Fatalf("SendKeysVM while typing: %v", err)
+	}
+	if err := <-typed; err != nil {
+		t.Fatalf("TypeTextVM long: %v", err)
+	}
+	env.mu.Lock()
+	typedKeys = append([][]string(nil), env.qmpSentKeys...)
+	env.mu.Unlock()
+	if len(typedKeys) != len(long)+1 || typedKeys[len(long)][0] != "ret" {
+		t.Fatalf("expected ret after %d characters, got %v", len(long), typedKeys)
+	}
 }
 
 func TestVideoRecordingLifecycleAndAutoFinalizeOnStopAndDelete(t *testing.T) {

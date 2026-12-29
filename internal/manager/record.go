@@ -183,6 +183,7 @@ func (m *Manager) SendKeysVM(name string, keys []string) error {
 	if err != nil {
 		return err
 	}
+	defer m.lockKeyboard(name)()
 	return sendQMPKeyChords(paths.QMPSock, chords, 0)
 }
 
@@ -200,7 +201,14 @@ func (m *Manager) TypeTextVM(name string, text string) error {
 	if err != nil {
 		return err
 	}
+	defer m.lockKeyboard(name)()
 	return typeQMPKeyChords(paths.QMPSock, chords)
+}
+
+// lockKeyboard keeps keys sent to a VM while text is typed from landing inside that text.
+// It doesn't hold up other work on the VM: the name can't be a VM's.
+func (m *Manager) lockKeyboard(name string) func() {
+	return m.lockVM("keys:" + name)
 }
 
 // typeQMPKeyChords sends chords no faster than QEMU types them. Its key queue is limited, and
